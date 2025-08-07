@@ -1,0 +1,239 @@
+version: '3.8'
+
+services:
+  # Frontend - Next.js Application
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.prod
+    restart: unless-stopped
+    environment:
+      - NODE_ENV=production
+      - NEXT_PUBLIC_API_URL=https://api.yourdomain.com
+    depends_on:
+      - backend
+    networks:
+      - voya-network
+
+  # Backend - Laravel API
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.prod
+    restart: unless-stopped
+    environment:
+      - APP_ENV=production
+      - APP_DEBUG=false
+      - APP_KEY=${APP_KEY}
+      - DB_CONNECTION=pgsql
+      - DB_HOST=postgres
+      - DB_PORT=5432
+      - DB_DATABASE=${DB_DATABASE}
+      - DB_USERNAME=${DB_USERNAME}
+      - DB_PASSWORD=${DB_PASSWORD}
+      - REDIS_HOST=redis
+      - REDIS_PASSWORD=${REDIS_PASSWORD}
+      - REDIS_PORT=6379
+      - ASTERISK_HOST=asterisk
+      - ASTERISK_AMI_USERNAME=${ASTERISK_AMI_USERNAME}
+      - ASTERISK_AMI_PASSWORD=${ASTERISK_AMI_PASSWORD}
+      - JWT_SECRET=${JWT_SECRET}
+    depends_on:
+      - postgres
+      - redis
+      - asterisk
+    networks:
+      - voya-network
+    volumes:
+      - ./storage/app:/var/www/html/storage/app
+      - ./storage/logs:/var/www/html/storage/logs
+
+  # PostgreSQL Database
+  postgres:
+    image: postgres:15-alpine
+    restart: unless-stopped
+    environment:
+      - POSTGRES_DB=${DB_DATABASE}
+      - POSTGRES_USER=${DB_USERNAME}
+      - POSTGRES_PASSWORD=${DB_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./database/backups:/backups
+    networks:
+      - voya-network
+    # Uncomment for external access (not recommended for production)
+    # ports:
+    #   - "5432:5432"
+
+  # Redis Cache & Queue
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: redis-server --requirepass ${REDIS_PASSWORD}
+    volumes:
+      - redis_data:/data
+    networks:
+      - voya-network
+
+  # Asterisk PBX
+  asterisk:
+    build:
+      context: ./asterisk
+      dockerfile: Dockerfile.prod
+    restart: unless-stopped
+    ports:
+      - "5060:5060/udp"  # SIP
+      - "5061:5061"      # SIP TLS
+      - "10000-10099:10000-10099/udp"  # RTP
+    volumes:
+      - ./asterisk/config:/etc/asterisk
+      - ./asterisk/sounds:/var/lib/asterisk/sounds
+      - asterisk_logs:/var/log/asterisk
+      - asterisk_recordings:/var/spool/asterisk/monitor
+    environment:
+      - ASTERISK_AMI_USERNAME=${ASTERISK_AMI_USERNAME}
+      - ASTERISK_AMI_PASSWORD=${ASTERISK_AMI_PASSWORD}
+    networks:
+      - voya-network
+
+  # Nginx Reverse Proxy with SSL
+  nginx:
+    image: nginx:alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "8080:8080"  # WebSocket proxy
+    volumes:
+      - ./infrastructure/nginx/prod.conf:/etc/nginx/nginx.conf
+      - ./infrastructure/nginx/ssl:/etc/nginx/ssl
+      - ./infrastructure/nginx/dhparam.pem:/etc/nginx/dhparam.pem
+    depends_on:
+      - frontend
+      - backend
+    networks:
+      - voya-network
+
+  # Elasticsearch for Logging
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.9.0
+    restart: unless-stopped
+    environment:
+      - discovery.type=single-node
+      - "ES_JAVA_OPTS=-Xms1g -Xmx1g"
+      - xpack.security.enabled=false
+      - xpack.security.enrollment.enabled=false
+    volumes:
+      - elasticsearch_data:/usr/share/elasticsearch/data
+    networks:
+      - voya-network
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+
+  # Kibana for Log Visualization
+  kibana:
+    image: docker.elastic.co/kibana/kibana:8.9.0
+    restart: unless-stopped
+    environment:
+      - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
+      - SERVER_NAME=kibana.yourdomain.com
+    depends_on:
+      - elasticsearch
+    networks:
+      - voya-network
+
+  # Logstash for Log Processing
+  logstash:
+    image: docker.elastic.co/logstash/logstash:8.9.0
+    restart: unless-stopped
+    volumes:
+      - ./infrastructure/logging/logstash.conf:/usr/share/logstash/pipeline/logstash.conf
+      - ./storage/logs:/var/log/app
+      - asterisk_logs:/var/log/asterisk
+    depends_on:
+      - elasticsearch
+    networks:
+      - voya-network
+
+  # Prometheus for Monitoring
+  prometheus:
+    image: prom/prometheus:latest
+    restart: unless-stopped
+    volumes:
+      - ./infrastructure/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml
+      - ./infrastructure/monitoring/alert_rules.yml:/etc/prometheus/alert_rules.yml
+      - prometheus_data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.console.libraries=/etc/prometheus/console_libraries'
+      - '--web.console.templates=/etc/prometheus/consoles'
+      - '--storage.tsdb.retention.time=30d'
+      - '--web.enable-lifecycle'
+    networks:
+      - voya-network
+
+  # Grafana for Monitoring Dashboard
+  grafana:
+    image: grafana/grafana:latest
+    restart: unless-stopped
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD}
+      - GF_USERS_ALLOW_SIGN_UP=false
+      - GF_SERVER_DOMAIN=monitoring.yourdomain.com
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./infrastructure/monitoring/grafana:/etc/grafana/provisioning
+    depends_on:
+      - prometheus
+    networks:
+      - voya-network
+
+  # Backup Service
+  backup:
+    image: postgres:15-alpine
+    restart: "no"
+    environment:
+      - PGPASSWORD=${DB_PASSWORD}
+    volumes:
+      - ./database/backups:/backups
+      - ./scripts/backup.sh:/backup.sh
+    command: ["/backup.sh"]
+    depends_on:
+      - postgres
+    networks:
+      - voya-network
+
+  # SSL Certificate Management
+  certbot:
+    image: certbot/certbot
+    restart: "no"
+    volumes:
+      - ./infrastructure/nginx/ssl:/etc/letsencrypt
+      - ./infrastructure/nginx/certbot-webroot:/var/www/certbot
+    command: certonly --webroot --webroot-path=/var/www/certbot --email admin@yourdomain.com --agree-tos --no-eff-email --keep-until-expiring -d yourdomain.com -d api.yourdomain.com
+
+volumes:
+  postgres_data:
+    driver: local
+  redis_data:
+    driver: local
+  elasticsearch_data:
+    driver: local
+  prometheus_data:
+    driver: local
+  grafana_data:
+    driver: local
+  asterisk_logs:
+    driver: local
+  asterisk_recordings:
+    driver: local
+
+networks:
+  voya-network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.20.0.0/16

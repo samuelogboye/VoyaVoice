@@ -1,0 +1,74 @@
+groups:
+- name: voya_voice_alerts
+  rules:
+  - alert: HighCPUUsage
+    expr: cpu_usage > 80
+    for: 5m
+    labels:
+      severity: warning
+    annotations:
+      summary: "High CPU usage detected"
+      description: "CPU usage is above 80% for more than 5 minutes"
+
+  - alert: HighMemoryUsage
+    expr: memory_usage > 90
+    for: 5m
+    labels:
+      severity: critical
+    annotations:
+      summary: "High memory usage detected"
+      description: "Memory usage is above 90% for more than 5 minutes"
+
+  - alert: DatabaseDown
+    expr: up{job="postgres"} == 0
+    for: 1m
+    labels:
+      severity: critical
+    annotations:
+      summary: "PostgreSQL database is down"
+      description: "PostgreSQL database has been down for more than 1 minute"
+
+  - alert: RedisDown
+    expr: up{job="redis"} == 0
+    for: 1m
+    labels:
+      severity: critical
+    annotations:
+      summary: "Redis is down"
+      description: "Redis has been down for more than 1 minute"
+
+  - alert: AsteriskDown
+    expr: up{job="asterisk"} == 0
+    for: 1m
+    labels:
+      severity: critical
+    annotations:
+      summary: "Asterisk PBX is down"
+      description: "Asterisk PBX has been down for more than 1 minute"
+
+  - alert: HighCallFailureRate
+    expr: call_failure_rate > 0.05
+    for: 10m
+    labels:
+      severity: warning
+    annotations:
+      summary: "High call failure rate"
+      description: "Call failure rate is above 5% for more than 10 minutes"
+
+  - alert: ElasticsearchDown
+    expr: up{job="elasticsearch"} == 0
+    for: 2m
+    labels:
+      severity: warning
+    annotations:
+      summary: "Elasticsearch is down"
+      description: "Elasticsearch has been down for more than 2 minutes"
+
+  - alert: DiskSpaceLow
+    expr: disk_free_space < 0.1
+    for: 5m
+    labels:
+      severity: critical
+    annotations:
+      summary: "Low disk space"
+      description: "Disk space is below 10%"
